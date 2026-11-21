@@ -56,10 +56,10 @@ func TestEveryCommandHasAgentUsableHelpWithoutExternalAccess(t *testing.T) {
 		{[]string{"mailboxes", "--help"}, []string{"output JSON", "mailboxes[].path", "--mailbox", "untrusted account data", "examples:"}},
 		{[]string{"read", "--help"}, []string{"body_truncated", "attachments[].id", "Fastmail mail URL", "untrusted content", "examples:"}},
 		{[]string{"download", "--help"}, []string{"untrusted_file", "mode 0600", "Fastmail", "ATTACHMENT_ID", "examples:"}},
-		{[]string{"draft", "--help"}, []string{"never sends mail", "--reply-to", "Fastmail mail URL", "plain-text fallback", "draft_id"}},
-		{[]string{"draft", "edit", "--help"}, []string{"Omitted fields", "attachments", "state guard", "updated"}},
+		{[]string{"draft", "--help"}, []string{"never sends mail", "--reply-to", "--reply-all", "--attach", "--cc", "Fastmail mail URL", "plain-text fallback", "draft_id", "attachments"}},
+		{[]string{"draft", "edit", "--help"}, []string{"Omitted fields", "--attach", "--remove-attachment", "keeps", "state guard", "updated"}},
 		{[]string{"draft", "delete", "--help"}, []string{"permanently deletes", "non-draft", "cannot reverse", "deleted"}},
-		{[]string{"send", "--help"}, []string{"no --to, --cc, or --bcc", "submission envelope", "primary account", "recipient"}},
+		{[]string{"send", "--help"}, []string{"no --to, --cc, --bcc, or --attach", "submission envelope", "primary account", "recipient"}},
 		{[]string{"auth", "--help"}, []string{"system credential store", "never", "auth set --help"}},
 		{[]string{"auth", "set", "--help"}, []string{"without echoing", "submission capability"}},
 		{[]string{"auth", "status", "--help"}, []string{"does not print", "no network request"}},
@@ -333,17 +333,47 @@ func TestParseComposeRequiresExactlyOneBodySource(t *testing.T) {
 	}
 }
 
-func TestParseReplyDraftRejectsExplicitRecipients(t *testing.T) {
-	_, err := parseComposeArgs(
+func TestParseReplyDraftAcceptsRecipientOverrides(t *testing.T) {
+	got, err := parseComposeArgs(
 		"draft",
-		[]string{"--reply-to", "email-1", "--to", "other@example.com", "--body", "Reply"},
+		[]string{"--reply-to", "email-1", "--to", "other@example.com", "--cc", "c@example.com, d@example.com", "--reply-all", "--body", "Reply"},
 		strings.NewReader(""),
 		&bytes.Buffer{},
 		&bytes.Buffer{},
 		true,
 	)
-	if err == nil {
-		t.Fatal("expected --reply-to with --to to fail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ReplyToEmailID != "email-1" || len(got.Recipients) != 1 || len(got.CC) != 2 || !got.ReplyAll {
+		t.Fatalf("unexpected reply arguments: %+v", got)
+	}
+
+	_, err = parseComposeArgs(
+		"draft",
+		[]string{"--to", "a@example.com", "--subject", "S", "--reply-all", "--body", "B"},
+		strings.NewReader(""),
+		&bytes.Buffer{},
+		&bytes.Buffer{},
+		true,
+	)
+	if err == nil || !strings.Contains(err.Error(), "--reply-all requires --reply-to") {
+		t.Fatalf("--reply-all without --reply-to returned %v", err)
+	}
+}
+
+func TestParseDraftEditAcceptsAttachmentOnlyChanges(t *testing.T) {
+	got, err := parseDraftEditArgs(
+		[]string{"Mmessage-456", "--remove-attachment", "report.pdf", "--cc", "c@example.com"},
+		strings.NewReader(""),
+		&bytes.Buffer{},
+		&bytes.Buffer{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.RemoveAttachments) != 1 || got.RemoveAttachments[0] != "report.pdf" || len(got.CC) != 1 || got.Body != nil {
+		t.Fatalf("unexpected draft edit arguments: %+v", got)
 	}
 }
 

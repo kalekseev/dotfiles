@@ -10,7 +10,14 @@
   pnpmConfigHook,
 }:
 let
-  pnpm = pnpm_10.override { inherit nodejs; };
+  # Upstream pins pnpm 10 and keeps overrides/patches in package.json's "pnpm"
+  # field, which pnpm 11 ignores. pnpm_10 is marked insecure in nixpkgs, but here
+  # it only runs at build time in the sandbox against a hash-pinned lockfile.
+  pnpm = (pnpm_10.override { inherit nodejs; }).overrideAttrs (old: {
+    meta = old.meta // {
+      knownVulnerabilities = [ ];
+    };
+  });
 
   platforms = {
     "aarch64-darwin" = {
@@ -42,20 +49,20 @@ let
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "sentry";
-  version = "0.42.2";
+  version = "0.45.0";
 
   src = fetchFromGitHub {
     owner = "getsentry";
     repo = "cli";
     tag = finalAttrs.version;
-    hash = "sha256-Q7o2I+7N9QTE/n28i0b7FYegXjSO8Eg9BGX7Bt+VCw4=";
+    hash = "sha256-Mep49YdEB3Wx3AbVDJL/j3RmElzc6ofrj++Fq+foa3k=";
   };
 
   pnpmDeps = fetchPnpmDeps {
     inherit (finalAttrs) pname version src;
     inherit pnpm;
     fetcherVersion = 3;
-    hash = "sha256-WC2tNN/CUabojhfwii1flDpSKyGgNExdGGHbj5Oc5PY=";
+    hash = "sha256-CBuFLzSlnAXIQERLB4le05b2E8fuRNYtTn5lldd6Yvk=";
   };
 
   nativeBuildInputs = [

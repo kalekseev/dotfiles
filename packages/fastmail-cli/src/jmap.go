@@ -102,6 +102,7 @@ type jmapClient struct {
 type jmapSession struct {
 	APIURL          string            `json:"apiUrl"`
 	DownloadURL     string            `json:"downloadUrl"`
+	UploadURL       string            `json:"uploadUrl"`
 	PrimaryAccounts map[string]string `json:"primaryAccounts"`
 	Username        string            `json:"username"`
 }
@@ -191,6 +192,8 @@ type jmapPart struct {
 	Name        string `json:"name"`
 	Size        int64  `json:"size"`
 	Disposition string `json:"disposition"`
+	Charset     string `json:"charset"`
+	CID         string `json:"cid"`
 }
 
 type bodyValue struct {
@@ -281,6 +284,11 @@ func (c *jmapClient) getSession(ctx context.Context) (*jmapSession, error) {
 	}
 	if err := c.validateFastmailURL(session.DownloadURL); err != nil {
 		return nil, fmt.Errorf("reject JMAP download URL: %w", err)
+	}
+	if session.UploadURL != "" {
+		if err := c.validateFastmailURL(session.UploadURL); err != nil {
+			return nil, fmt.Errorf("reject JMAP upload URL: %w", err)
+		}
 	}
 	c.session = &session
 	return c.session, nil

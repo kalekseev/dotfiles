@@ -55,6 +55,9 @@
 
   environment.interactiveShellInit = ''
     ulimit -Sn 65536
+    if [ -n "$REX_BIN_DIR" ]; then
+      export PATH="$REX_BIN_DIR:$PATH"
+    fi
   '';
 
   # Set Git commit hash for darwin-version.
@@ -122,6 +125,7 @@
       "anydesk"
       "bitwarden"
       "chatgpt"
+      "cmux"
       "epic-games"
       "firefox"
       "google-chrome"

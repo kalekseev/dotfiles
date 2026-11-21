@@ -94,10 +94,14 @@ $ fastmail read EMAIL_ID
 $ fastmail read --format html EMAIL_ID
 $ fastmail download EMAIL_ID ATTACHMENT_ID
 $ fastmail draft --to alice@example.com --subject "Follow up" --body-file message.txt
+$ fastmail draft --to alice@example.com --cc bob@example.com --subject "Report" \
+    --attach report.pdf --body-file message.txt
 $ fastmail draft --reply-to EMAIL_ID --body-file reply.txt
+$ fastmail draft --reply-to EMAIL_ID --reply-all --body-file reply.txt
 $ fastmail draft --reply-to EMAIL_ID --html-body-file reply.html
 $ fastmail draft edit DRAFT_ID --subject "Corrected subject"
 $ fastmail draft edit DRAFT_ID --body-file updated.txt
+$ fastmail draft edit DRAFT_ID --attach signed.pdf --remove-attachment draft.pdf
 $ fastmail draft delete DRAFT_ID
 $ fastmail send --subject "Note to self" --body "Remember this"
 ```
@@ -115,21 +119,56 @@ Typical agent workflow for "summarize my inbox":
 2. `fastmail read EMAIL_ID` for any message that needs a fuller summary
 3. Optionally `fastmail mailboxes` first if the folder name is unknown
 
-`--to` may be repeated or contain a comma-separated address list. Reply drafts
-use the original message's `Reply-To` header when present, otherwise `From`,
-and set `In-Reply-To` and `References` for threading. A draft addressed to
-someone else cannot be sent through this CLI; send it manually in Fastmail.
+`--to` and `--cc` may be repeated or contain a comma-separated address list.
+A new draft requires `--to` and `--subject`. A draft addressed to someone else
+cannot be sent through this CLI; send it manually in Fastmail.
+
+Reply drafts (`--reply-to EMAIL_ID`) choose recipients like a normal mail
+client:
+
+- A reply to someone else's message goes to its `Reply-To` header when present,
+  otherwise to `From`.
+- A reply to a message from one of your own identities (for example a message
+  in Sent) goes to the original `To` recipients and keeps the original `Cc`.
+  It never goes back to you, unless the original was a note to yourself.
+  Wildcard identities such as `*@example.com` count as your own.
+- `--reply-all` also adds the other original `To` and `Cc` recipients as `Cc`,
+  without your own addresses.
+- `--to` replaces the computed `To` list and `--cc` replaces the computed `Cc`
+  list. The draft keeps `In-Reply-To` and `References` for threading.
+
+### Attachments
+
+`--attach PATH` adds a local file to a new draft, a reply draft, or an existing
+draft (`draft edit`). Repeat it for more files. The CLI uploads each file to
+Fastmail's JMAP upload endpoint and references the uploaded blob in the draft.
+The MIME type comes from the file extension, or from the file content when the
+extension is unknown. UTF-8 text files get `charset=utf-8`.
+
+Only regular files are accepted. Directories, devices, and pipes are refused.
+All attachments of one draft are limited to 25 MiB in total and 20 files. The
+CLI checks the files before it reads the credential store or makes a network
+request.
+
+The draft output JSON lists the attachments with `id`, `name`, `type`, and
+`size`. `draft edit --remove-attachment NAME_OR_ID` removes one attachment by
+its id or exact file name (case-insensitive). If two attachments have the same
+name, use the id. Get the ids from the draft output or `fastmail read DRAFT_ID`.
+
+### Editing drafts
 
 `draft edit` creates a replacement because JMAP email content is immutable.
-The replacement changes only the supplied fields. It accepts `--to`,
-`--subject`, and one optional body argument. The output contains the new draft
-ID and the ID of the replaced draft.
+The replacement changes only the supplied fields. It accepts `--to`, `--cc`,
+`--subject`, one optional body argument, `--attach`, and
+`--remove-attachment`. `--to` and `--cc` replace the whole list. The output
+contains the new draft ID, the ID of the replaced draft, and the replacement's
+attachments.
+
+A body replacement keeps the existing attachments: the CLI rebuilds the body
+structure with the new text and the existing attachment blobs.
 
 The command creates the replacement before it deletes the original. If the
-deletion fails, the output contains a warning and both drafts remain. The
-command refuses a body change when the draft has attachments. This restriction
-prevents removal of the attachments. You can still change the recipients or
-subject on such a draft.
+deletion fails, the output contains a warning and both drafts remain.
 
 CAUTION: `draft delete` permanently deletes one draft. You cannot reverse this
 operation through the CLI. The target must be in Drafts and have the `$draft`

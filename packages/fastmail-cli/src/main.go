@@ -48,15 +48,18 @@ type downloadOutput struct {
 }
 
 type draftOutput struct {
-	DraftID string    `json:"draft_id"`
-	To      []address `json:"to"`
+	DraftID     string       `json:"draft_id"`
+	To          []address    `json:"to"`
+	CC          []address    `json:"cc,omitempty"`
+	Attachments []attachment `json:"attachments,omitempty"`
 }
 
 type draftEditOutput struct {
-	DraftID         string   `json:"draft_id"`
-	ReplacedDraftID string   `json:"replaced_draft_id"`
-	Updated         []string `json:"updated"`
-	Warning         string   `json:"warning,omitempty"`
+	DraftID         string       `json:"draft_id"`
+	ReplacedDraftID string       `json:"replaced_draft_id"`
+	Updated         []string     `json:"updated"`
+	Attachments     []attachment `json:"attachments,omitempty"`
+	Warning         string       `json:"warning,omitempty"`
 }
 
 type draftDeleteOutput struct {
@@ -75,14 +78,20 @@ type composeArgs struct {
 	Subject        string
 	Body           messageBody
 	Recipients     []address
+	CC             []address
+	Attachments    []localAttachment
 	ReplyToEmailID string
+	ReplyAll       bool
 }
 
 type draftEditArgs struct {
-	DraftID    string
-	Subject    *string
-	Body       *messageBody
-	Recipients []address
+	DraftID           string
+	Subject           *string
+	Body              *messageBody
+	Recipients        []address
+	CC                []address
+	Attachments       []localAttachment
+	RemoveAttachments []string
 }
 
 type bodyArgs struct {
@@ -295,14 +304,33 @@ func runDraft(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	}
 	var result draftResult
 	if compose.ReplyToEmailID != "" {
-		result, err = client.createReplyDraft(ctx, compose.ReplyToEmailID, compose.Subject, compose.Body)
+		result, err = client.createReplyDraft(ctx, replyRequest{
+			EmailID:         compose.ReplyToEmailID,
+			SubjectOverride: compose.Subject,
+			Body:            compose.Body,
+			To:              compose.Recipients,
+			CC:              compose.CC,
+			ReplyAll:        compose.ReplyAll,
+			Attachments:     compose.Attachments,
+		})
 	} else {
-		result, err = client.createDraft(ctx, compose.Recipients, compose.Subject, compose.Body)
+		result, err = client.createDraft(ctx, draftRequest{
+			To:          compose.Recipients,
+			CC:          compose.CC,
+			Subject:     compose.Subject,
+			Body:        compose.Body,
+			Attachments: compose.Attachments,
+		})
 	}
 	if err != nil {
 		return err
 	}
-	return writeJSON(stdout, draftOutput{DraftID: result.ID, To: result.To})
+	return writeJSON(stdout, draftOutput{
+		DraftID:     result.ID,
+		To:          result.To,
+		CC:          result.CC,
+		Attachments: attachmentsOutput(result.Attachments),
+	})
 }
 
 func runDraftEdit(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -318,9 +346,12 @@ func runDraftEdit(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		return err
 	}
 	result, err := client.editDraft(ctx, edit.DraftID, draftChanges{
-		Subject:    edit.Subject,
-		Body:       edit.Body,
-		Recipients: edit.Recipients,
+		Subject:           edit.Subject,
+		Body:              edit.Body,
+		Recipients:        edit.Recipients,
+		CC:                edit.CC,
+		Attachments:       edit.Attachments,
+		RemoveAttachments: edit.RemoveAttachments,
 	})
 	if err != nil {
 		return err
@@ -329,6 +360,7 @@ func runDraftEdit(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		DraftID:         result.ID,
 		ReplacedDraftID: result.ReplacedID,
 		Updated:         result.Updated,
+		Attachments:     attachmentsOutput(result.Attachments),
 		Warning:         result.Warning,
 	})
 }
@@ -367,6 +399,12 @@ func parseDraftEditArgs(args []string, stdin io.Reader, stdout, stderr io.Writer
 	flags.Var(&subject, "subject", "replacement message subject")
 	var recipients addressList
 	flags.Var(&recipients, "to", "replacement recipient (can repeat or contain a comma-separated list)")
+	var cc addressList
+	flags.Var(&cc, "cc", "replacement Cc recipient (can repeat or contain a comma-separated list)")
+	var attachPaths stringList
+	flags.Var(&attachPaths, "attach", "local file to add as an attachment (can repeat)")
+	var removeAttachments stringList
+	flags.Var(&removeAttachments, "remove-attachment", "attachment id or exact file name to remove (can repeat)")
 	var body bodyArgs
 	body.bind(flags)
 	flags.Usage = func() {
@@ -398,10 +436,21 @@ func parseDraftEditArgs(args []string, stdin io.Reader, stdout, stderr io.Writer
 	if err != nil {
 		return draftEditArgs{}, err
 	}
-	if !subject.set && len(recipients) == 0 && message == nil {
-		return draftEditArgs{}, fmt.Errorf("draft edit requires at least one of --to, --subject, or a body option")
+	attachments, err := inspectAttachments(attachPaths)
+	if err != nil {
+		return draftEditArgs{}, err
 	}
-	edit := draftEditArgs{DraftID: draftID, Body: message, Recipients: recipients}
+	if !subject.set && len(recipients) == 0 && len(cc) == 0 && message == nil && len(attachments) == 0 && len(removeAttachments) == 0 {
+		return draftEditArgs{}, fmt.Errorf("draft edit requires at least one of --to, --cc, --subject, --attach, --remove-attachment, or a body option")
+	}
+	edit := draftEditArgs{
+		DraftID:           draftID,
+		Body:              message,
+		Recipients:        recipients,
+		CC:                cc,
+		Attachments:       attachments,
+		RemoveAttachments: removeAttachments,
+	}
 	if subject.set {
 		value := subject.value
 		edit.Subject = &value
@@ -439,10 +488,16 @@ func parseComposeArgs(command string, args []string, stdin io.Reader, stdout, st
 	var body bodyArgs
 	body.bind(flags)
 	var recipients addressList
+	var cc addressList
+	var attachPaths stringList
 	var replyToEmailID *string
+	var replyAll *bool
 	if allowDraftRecipients {
-		flags.Var(&recipients, "to", "draft recipient; may be repeated or comma-separated")
+		flags.Var(&recipients, "to", "draft recipient; may be repeated or comma-separated. With --reply-to, replaces the computed To")
+		flags.Var(&cc, "cc", "draft Cc recipient; may be repeated or comma-separated. With --reply-to, replaces the computed Cc")
+		flags.Var(&attachPaths, "attach", "local file to attach (can repeat); regular files only, 25 MiB total")
 		replyToEmailID = flags.String("reply-to", "", "existing email ID or Fastmail mail URL to reply to as a draft")
+		replyAll = flags.Bool("reply-all", false, "with --reply-to, also Cc the other original recipients")
 	}
 	flags.Usage = func() {
 		writeComposeUsage(flags.Output(), flags, allowDraftRecipients)
@@ -463,8 +518,9 @@ func parseComposeArgs(command string, args []string, stdin io.Reader, stdout, st
 	if err := validateComposeSubject(*subject); err != nil {
 		return composeArgs{}, err
 	}
-	compose := composeArgs{Subject: *subject, Body: *message, Recipients: recipients}
+	compose := composeArgs{Subject: *subject, Body: *message, Recipients: recipients, CC: cc}
 	if allowDraftRecipients {
+		compose.ReplyAll = *replyAll
 		compose.ReplyToEmailID = strings.TrimSpace(*replyToEmailID)
 		if compose.ReplyToEmailID != "" {
 			parsedEmailID, err := emailIDFromReference(compose.ReplyToEmailID)
@@ -473,14 +529,18 @@ func parseComposeArgs(command string, args []string, stdin io.Reader, stdout, st
 			}
 			compose.ReplyToEmailID = parsedEmailID
 		}
-		if compose.ReplyToEmailID != "" && len(compose.Recipients) != 0 {
-			return composeArgs{}, fmt.Errorf("--reply-to cannot be combined with --to")
+		if compose.ReplyAll && compose.ReplyToEmailID == "" {
+			return composeArgs{}, fmt.Errorf("--reply-all requires --reply-to")
 		}
 		if compose.ReplyToEmailID == "" && len(compose.Recipients) == 0 {
 			return composeArgs{}, fmt.Errorf("a new draft requires at least one --to recipient")
 		}
 		if compose.ReplyToEmailID == "" && strings.TrimSpace(compose.Subject) == "" {
 			return composeArgs{}, fmt.Errorf("a new draft requires --subject")
+		}
+		compose.Attachments, err = inspectAttachments(attachPaths)
+		if err != nil {
+			return composeArgs{}, err
 		}
 	} else if strings.TrimSpace(compose.Subject) == "" {
 		return composeArgs{}, fmt.Errorf("send requires --subject")
@@ -813,6 +873,7 @@ ID workflow:
   4. Use message.attachments[].id with: fastmail download EMAIL_ID ATTACHMENT_ID
   5. To reply without sending: fastmail draft --reply-to EMAIL_ID --body-file reply.txt
   6. To change a draft: fastmail draft edit DRAFT_ID --body-file updated.txt
+  7. To attach a file to a draft: fastmail draft edit DRAFT_ID --attach report.pdf
 
 Run fastmail COMMAND --help (or fastmail help COMMAND) for complete command
 usage, examples, output fields, and command-specific safety behavior.`)
@@ -914,27 +975,48 @@ examples:
 
 func writeComposeUsage(writer io.Writer, flags *flag.FlagSet, draft bool) {
 	if draft {
-		fmt.Fprintln(writer, `usage: fastmail draft (--to ADDRESS... | --reply-to EMAIL_ID) [--subject TEXT] BODY_OPTION
+		fmt.Fprintln(writer, `usage: fastmail draft --to ADDRESS... --subject TEXT [--cc ADDRESS...] [--attach PATH...] BODY_OPTION
+       fastmail draft --reply-to EMAIL_ID [--reply-all] [--to ADDRESS...] [--cc ADDRESS...]
+                      [--subject TEXT] [--attach PATH...] BODY_OPTION
        fastmail draft edit DRAFT_ID [OPTIONS]
        fastmail draft delete DRAFT_ID
 
 Create, edit, or delete a draft. Each command never sends mail. New drafts can
-have any recipient. New drafts require --subject. --to can repeat or contain a
-comma-separated list. Reply drafts use the source message's Reply-To header.
-If Reply-To is absent, reply drafts use From. Reply drafts add In-Reply-To and
-References for threading. The default reply subject is Re: ... .
---reply-to accepts an opaque email ID or a full Fastmail mail URL. It cannot be
-combined with --to.
+have any recipient. New drafts require --to and --subject. --to and --cc can
+repeat or contain a comma-separated list.
+
+Reply drafts use the source message's Reply-To header. If Reply-To is absent,
+reply drafts use From. If the source message is from one of your own
+identities (for example a message in Sent), the reply goes to the original To
+and Cc recipients instead, never back to you. --reply-all also adds the other
+original To and Cc recipients as Cc, without your own addresses. With
+--reply-to, --to replaces the computed To and --cc replaces the computed Cc.
+Reply drafts add In-Reply-To and References for threading. The default reply
+subject is Re: ... . --reply-to accepts an opaque email ID or a full Fastmail
+mail URL.
+
+--attach PATH adds a local file as an attachment. Repeat it for more files.
+Only regular files are accepted, not directories. The MIME type comes from the
+file extension, or from the file content when the extension is unknown. All
+attachments of one draft are limited to 25 MiB in total and 20 files.
 
 output JSON:
-  {"draft_id":"...","to":[{"name":"...","email":"..."}]}
+  {"draft_id":"...","to":[{"name":"...","email":"..."}],"cc":[ADDRESS...],
+   "attachments":[ATTACHMENT...]}
+  cc and attachments are omitted when empty.
+  ATTACHMENT fields: id, name, type, size
 
 examples:
   fastmail draft --to alice@example.com --subject "Follow up" --body-file message.txt
+  fastmail draft --to alice@example.com --cc bob@example.com --subject "Report" \
+    --attach report.pdf --attach data.xlsx --body-file message.txt
   fastmail draft --reply-to EMAIL_ID --body-file reply.txt
+  fastmail draft --reply-to EMAIL_ID --reply-all --body-file reply.txt
+  fastmail draft --reply-to EMAIL_ID --to carol@example.com --body-file reply.txt
   fastmail draft --reply-to 'https://app.fastmail.com/mail/Inbox/THREAD_ID.EMAIL_ID' --body-file reply.txt
   fastmail draft --reply-to EMAIL_ID --html-body-file reply.html
   fastmail draft edit DRAFT_ID --subject "Corrected subject" --body-file updated.txt
+  fastmail draft edit DRAFT_ID --attach signed.pdf --remove-attachment draft.pdf
   fastmail draft delete DRAFT_ID
 
 BODY_OPTION is exactly one of --body, --body-file, --html-body, or
@@ -948,7 +1030,7 @@ options:`)
 		fmt.Fprintln(writer, `usage: fastmail send --subject TEXT BODY_OPTION
 
 Send a new message only to the Fastmail session's primary account address. This
-command deliberately has no --to, --cc, or --bcc option. Both the message To
+command deliberately has no --to, --cc, --bcc, or --attach option. Both the message To
 header and the explicit SMTP submission envelope are restricted to that exact
 self address. It cannot send replies or mail to another recipient.
 
@@ -975,25 +1057,34 @@ func writeDraftEditUsage(writer io.Writer, flags *flag.FlagSet) {
 	fmt.Fprintln(writer, `usage: fastmail draft edit DRAFT_ID [OPTIONS]
 
 Create a replacement for an existing draft. The replacement changes only the
-supplied recipient list, subject, or body. Omitted fields stay unchanged.
-DRAFT_ID can be an opaque email ID or a full Fastmail mail URL. The command
-accepts only a current draft. A JMAP state guard stops concurrent changes.
+supplied recipient lists, subject, body, or attachments. Omitted fields stay
+unchanged. DRAFT_ID can be an opaque email ID or a full Fastmail mail URL. The
+command accepts only a current draft. A JMAP state guard stops concurrent
+changes.
 
 The command creates the replacement before it deletes the original. The output
 contains the new draft ID. If deletion fails, the warning identifies both
 drafts. The command never sends mail.
 
-Body replacement is refused when the draft has attachments. Body replacement
-removes the attachments. Subject and recipient edits remain available.
+A body replacement keeps the existing attachments. --attach PATH adds a local
+file (repeatable; regular files only; 25 MiB total and 20 files per draft).
+--remove-attachment removes one attachment by its id or exact file name
+(repeatable). Get attachment ids from fastmail read DRAFT_ID or from this
+command's output. --to and --cc replace the whole To or Cc list.
 
 output JSON:
   {"draft_id":"NEW_ID","replaced_draft_id":"OLD_ID",
-   "updated":["to","subject","body"],"warning":"optional cleanup warning"}
+   "updated":["to","cc","subject","body","attachments"],
+   "attachments":[ATTACHMENT...],"warning":"optional cleanup warning"}
+  attachments lists the replacement's attachments and is omitted when empty.
+  ATTACHMENT fields: id, name, type, size
 
 examples:
   fastmail draft edit DRAFT_ID --subject "Corrected subject"
-  fastmail draft edit DRAFT_ID --to alice@example.com --body-file updated.txt
+  fastmail draft edit DRAFT_ID --to alice@example.com --cc bob@example.com --body-file updated.txt
   fastmail draft edit DRAFT_ID --html-body-file updated.html
+  fastmail draft edit DRAFT_ID --attach report.pdf --attach data.xlsx
+  fastmail draft edit DRAFT_ID --remove-attachment old-report.pdf
 
 Supply at least one edit. A body edit accepts exactly one of --body,
 --body-file, --html-body, or --html-body-file. Use either file option with - for

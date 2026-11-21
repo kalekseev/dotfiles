@@ -162,7 +162,7 @@ func TestDraftReplyAndSendRecipientBoundaries(t *testing.T) {
 	client.httpClient = server.Client()
 
 	arbitrary := []address{{Name: "Alice", Email: "alice@example.org"}}
-	created, err := client.createDraft(context.Background(), arbitrary, "Draft subject", messageBody{Plain: "Draft body"})
+	created, err := client.createDraft(context.Background(), draftRequest{To: arbitrary, Subject: "Draft subject", Body: messageBody{Plain: "Draft body"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,11 +171,11 @@ func TestDraftReplyAndSendRecipientBoundaries(t *testing.T) {
 	}
 
 	richBody := newHTMLMessageBody("<div>Hello <strong>Alice &amp; Bob</strong>.</div><div><br></div><ul><li>First</li><li>Second</li></ul><script>ignored()</script>")
-	if _, err := client.createDraft(context.Background(), arbitrary, "Rich draft", richBody); err != nil {
+	if _, err := client.createDraft(context.Background(), draftRequest{To: arbitrary, Subject: "Rich draft", Body: richBody}); err != nil {
 		t.Fatal(err)
 	}
 
-	reply, err := client.createReplyDraft(context.Background(), "original-id", "", messageBody{Plain: "Reply body"})
+	reply, err := client.createReplyDraft(context.Background(), replyRequest{EmailID: "original-id", Body: messageBody{Plain: "Reply body"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,6 @@ func TestDraftEditAndDeleteUseMutationGuards(t *testing.T) {
 						"id":            targetID,
 						"mailboxIds":    mailboxIDs,
 						"keywords":      keywords,
-						"hasAttachment": targetID == "attached-draft",
 						"from":          []any{map[string]any{"email": "me@example.com"}},
 						"to":            []any{map[string]any{"email": "old@example.com"}},
 						"subject":       "Old subject",
@@ -418,9 +417,6 @@ func TestDraftEditAndDeleteUseMutationGuards(t *testing.T) {
 
 	if _, err := client.editDraft(context.Background(), "not-draft", draftChanges{Subject: &subject}); err == nil || !strings.Contains(err.Error(), "is not a draft") {
 		t.Fatalf("non-draft edit returned %v", err)
-	}
-	if _, err := client.editDraft(context.Background(), "attached-draft", draftChanges{Body: &messageBody{Plain: "Replacement"}}); err == nil || !strings.Contains(err.Error(), "removes them") {
-		t.Fatalf("attached draft body edit returned %v", err)
 	}
 	if setCalls != 4 {
 		t.Fatalf("unsafe targets caused Email/set calls: %d", setCalls)

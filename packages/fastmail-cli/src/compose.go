@@ -50,27 +50,54 @@ type setResponse struct {
 }
 
 type draftResult struct {
-	ID string
-	To []address
+	ID          string
+	To          []address
+	CC          []address
+	Attachments []draftAttachment
+}
+
+// draftRequest describes a new, non-reply draft.
+type draftRequest struct {
+	To          []address
+	CC          []address
+	Subject     string
+	Body        messageBody
+	Attachments []localAttachment
+}
+
+// replyRequest describes a reply draft. To and CC replace the computed
+// recipients when they are non-empty.
+type replyRequest struct {
+	EmailID         string
+	SubjectOverride string
+	Body            messageBody
+	To              []address
+	CC              []address
+	ReplyAll        bool
+	Attachments     []localAttachment
 }
 
 type draftChanges struct {
-	Subject    *string
-	Body       *messageBody
-	Recipients []address
+	Subject           *string
+	Body              *messageBody
+	Recipients        []address
+	CC                []address
+	Attachments       []localAttachment
+	RemoveAttachments []string
 }
 
 type draftTarget struct {
-	State         string
-	HasAttachment bool
-	Email         map[string]any
+	State       string
+	Attachments []jmapPart
+	Email       map[string]any
 }
 
 type draftEditResult struct {
-	ID         string
-	ReplacedID string
-	Updated    []string
-	Warning    string
+	ID          string
+	ReplacedID  string
+	Updated     []string
+	Attachments []draftAttachment
+	Warning     string
 }
 
 type sendResult struct {
@@ -82,31 +109,50 @@ type sendResult struct {
 
 type selfDelivery struct {
 	Identity identity
-	DraftsID string
-	SentID   string
+	// OwnAddresses holds every identity address of the account, including
+	// wildcard identities such as *@example.com.
+	OwnAddresses []string
+	DraftsID     string
+	SentID       string
 }
 
-func (c *jmapClient) createDraft(ctx context.Context, recipients []address, subject string, body messageBody) (draftResult, error) {
-	if len(recipients) == 0 {
+// draftEmail is the content of a draft created by this CLI.
+type draftEmail struct {
+	To          []address
+	CC          []address
+	Subject     string
+	Body        messageBody
+	InReplyTo   []string
+	References  []string
+	Attachments []draftAttachment
+}
+
+func (c *jmapClient) createDraft(ctx context.Context, request draftRequest) (draftResult, error) {
+	if len(request.To) == 0 {
 		return draftResult{}, fmt.Errorf("a draft requires at least one recipient")
 	}
 	delivery, err := c.selfDelivery(ctx, false)
 	if err != nil {
 		return draftResult{}, err
 	}
-	emailID, err := c.createDraftEmail(ctx, delivery, recipients, subject, body, nil, nil)
+	attachments, err := c.uploadAttachments(ctx, request.Attachments)
 	if err != nil {
 		return draftResult{}, err
 	}
-	return draftResult{ID: emailID, To: recipients}, nil
+	emailID, err := c.createDraftEmail(ctx, delivery, draftEmail{
+		To:          request.To,
+		CC:          request.CC,
+		Subject:     request.Subject,
+		Body:        request.Body,
+		Attachments: attachments,
+	})
+	if err != nil {
+		return draftResult{}, err
+	}
+	return draftResult{ID: emailID, To: request.To, CC: request.CC, Attachments: attachments}, nil
 }
 
-func (c *jmapClient) createReplyDraft(
-	ctx context.Context,
-	originalEmailID string,
-	subjectOverride string,
-	body messageBody,
-) (draftResult, error) {
+func (c *jmapClient) createReplyDraft(ctx context.Context, request replyRequest) (draftResult, error) {
 	delivery, err := c.selfDelivery(ctx, false)
 	if err != nil {
 		return draftResult{}, err
@@ -122,9 +168,9 @@ func (c *jmapClient) createReplyDraft(
 			ID:   "reply-source",
 			Args: map[string]any{
 				"accountId": session.PrimaryAccounts[mailCapability],
-				"ids":       []string{originalEmailID},
+				"ids":       []string{request.EmailID},
 				"properties": []string{
-					"id", "from", "replyTo", "subject", "messageId", "references",
+					"id", "from", "to", "cc", "replyTo", "subject", "messageId", "references",
 				},
 			},
 		},
@@ -140,32 +186,125 @@ func (c *jmapClient) createReplyDraft(
 		return draftResult{}, fmt.Errorf("reply source email not found")
 	}
 	original := got.List[0]
-	recipients := original.ReplyTo
-	if len(recipients) == 0 {
-		recipients = original.From
+	to, cc := replyRecipients(original, delivery.isOwnAddress, request.ReplyAll)
+	if len(request.To) > 0 {
+		to = request.To
 	}
-	if len(recipients) == 0 {
-		return draftResult{}, fmt.Errorf("reply source has no sender or reply-to address")
+	if len(request.CC) > 0 {
+		cc = request.CC
 	}
-	subject := subjectOverride
+	cc = withoutAddresses(cc, to)
+	if len(to) == 0 {
+		return draftResult{}, fmt.Errorf("reply source has no usable recipient; use --to")
+	}
+	subject := request.SubjectOverride
 	if strings.TrimSpace(subject) == "" {
 		subject = replySubject(original.Subject)
 	}
 	references := append([]string{}, original.References...)
 	references = appendUnique(references, original.MessageID...)
-	emailID, err := c.createDraftEmail(
-		ctx,
-		delivery,
-		recipients,
-		subject,
-		body,
-		original.MessageID,
-		references,
-	)
+	attachments, err := c.uploadAttachments(ctx, request.Attachments)
 	if err != nil {
 		return draftResult{}, err
 	}
-	return draftResult{ID: emailID, To: recipients}, nil
+	emailID, err := c.createDraftEmail(ctx, delivery, draftEmail{
+		To:          to,
+		CC:          cc,
+		Subject:     subject,
+		Body:        request.Body,
+		InReplyTo:   original.MessageID,
+		References:  references,
+		Attachments: attachments,
+	})
+	if err != nil {
+		return draftResult{}, err
+	}
+	return draftResult{ID: emailID, To: to, CC: cc, Attachments: attachments}, nil
+}
+
+// replyRecipients picks reply recipients like a normal mail client. A reply to
+// a message the account sent goes to the original recipients, not back to the
+// account itself.
+func replyRecipients(original jmapEmail, isOwn func(string) bool, replyAll bool) (to, cc []address) {
+	fromSelf := false
+	for _, sender := range original.From {
+		if isOwn(sender.Email) {
+			fromSelf = true
+			break
+		}
+	}
+	if fromSelf {
+		to = withoutOwnAddresses(original.To, isOwn)
+		if len(to) == 0 {
+			// A note to self: keep replying to self.
+			to = original.To
+		}
+		cc = withoutOwnAddresses(original.CC, isOwn)
+		return uniqueAddresses(to), withoutAddresses(uniqueAddresses(cc), to)
+	}
+	to = original.ReplyTo
+	if len(to) == 0 {
+		to = original.From
+	}
+	to = uniqueAddresses(to)
+	if replyAll {
+		others := append(append([]address{}, original.To...), original.CC...)
+		cc = withoutAddresses(uniqueAddresses(withoutOwnAddresses(others, isOwn)), to)
+	}
+	return to, cc
+}
+
+func (delivery selfDelivery) isOwnAddress(email string) bool {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return false
+	}
+	if strings.EqualFold(email, delivery.Identity.Email) {
+		return true
+	}
+	for _, own := range delivery.OwnAddresses {
+		own = strings.ToLower(strings.TrimSpace(own))
+		if own == email {
+			return true
+		}
+		if domain, ok := strings.CutPrefix(own, "*@"); ok && domain != "" && strings.HasSuffix(email, "@"+domain) {
+			return true
+		}
+	}
+	return false
+}
+
+func withoutOwnAddresses(addresses []address, isOwn func(string) bool) []address {
+	result := make([]address, 0, len(addresses))
+	for _, candidate := range addresses {
+		if !isOwn(candidate.Email) {
+			result = append(result, candidate)
+		}
+	}
+	return result
+}
+
+func uniqueAddresses(addresses []address) []address {
+	return withoutAddresses(addresses, nil)
+}
+
+// withoutAddresses returns addresses without duplicates and without any
+// address present in excluded.
+func withoutAddresses(addresses, excluded []address) []address {
+	seen := make(map[string]bool, len(addresses)+len(excluded))
+	for _, candidate := range excluded {
+		seen[strings.ToLower(candidate.Email)] = true
+	}
+	var result []address
+	for _, candidate := range addresses {
+		key := strings.ToLower(candidate.Email)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		result = append(result, candidate)
+	}
+	return result
 }
 
 func (c *jmapClient) editDraft(ctx context.Context, draftID string, changes draftChanges) (draftEditResult, error) {
@@ -173,24 +312,77 @@ func (c *jmapClient) editDraft(ctx context.Context, draftID string, changes draf
 	if err != nil {
 		return draftEditResult{}, err
 	}
-	if changes.Body != nil && target.HasAttachment {
-		return draftEditResult{}, fmt.Errorf("draft %s has attachments. Body replacement removes them", draftID)
+
+	removedIndexes, err := selectRemovedAttachments(target.Attachments, changes.RemoveAttachments)
+	if err != nil {
+		return draftEditResult{}, err
+	}
+	kept := make([]draftAttachment, 0, len(target.Attachments))
+	removedPartIDs := make(map[string]bool, len(removedIndexes))
+	var total int64
+	for index, part := range target.Attachments {
+		if removedIndexes[index] {
+			removedPartIDs[part.PartID] = true
+			continue
+		}
+		kept = append(kept, draftAttachmentFromPart(part))
+		total += part.Size
+	}
+	if len(kept)+len(changes.Attachments) > maxDraftAttachments {
+		return draftEditResult{}, fmt.Errorf("a draft accepts at most %d attachments", maxDraftAttachments)
+	}
+	for _, file := range changes.Attachments {
+		total += file.Size
+	}
+	if len(changes.Attachments) > 0 && total > maxDraftAttachmentBytes {
+		return draftEditResult{}, fmt.Errorf(
+			"attachments would total %s, which exceeds the %s limit per draft",
+			formatBytes(total), formatBytes(maxDraftAttachmentBytes),
+		)
 	}
 
 	replacement := target.Email
-	sanitizeDraftBody(replacement)
-	updated := make([]string, 0, 3)
+	updated := make([]string, 0, 5)
 	if len(changes.Recipients) > 0 {
 		replacement["to"] = changes.Recipients
 		updated = append(updated, "to")
+	}
+	if len(changes.CC) > 0 {
+		replacement["cc"] = changes.CC
+		updated = append(updated, "cc")
 	}
 	if changes.Subject != nil {
 		replacement["subject"] = *changes.Subject
 		updated = append(updated, "subject")
 	}
+
+	added, err := c.uploadAttachments(ctx, changes.Attachments)
+	if err != nil {
+		return draftEditResult{}, err
+	}
+	finalAttachments := append(kept, added...)
 	if changes.Body != nil {
-		setMessageBody(replacement, *changes.Body)
+		// Rebuild the body and carry over every attachment that is kept.
+		setMessageBody(replacement, *changes.Body, finalAttachments)
 		updated = append(updated, "body")
+	} else {
+		structure, _ := replacement["bodyStructure"].(map[string]any)
+		if len(removedPartIDs) > 0 && !removeBodyParts(structure, removedPartIDs) {
+			structure = nil
+		}
+		if len(removedPartIDs) > 0 {
+			structure = collapseSingleMultipart(structure)
+		}
+		sanitizeDraftBodyPart(structure, bodyValuesOf(replacement))
+		if structure == nil {
+			structure = map[string]any{"partId": "text", "type": "text/plain"}
+			replacement["bodyValues"] = map[string]any{"text": map[string]any{"value": ""}}
+		}
+		replacement["bodyStructure"] = withAttachmentParts(structure, added)
+	}
+	sanitizeBodyValues(replacement)
+	if len(removedPartIDs) > 0 || len(added) > 0 {
+		updated = append(updated, "attachments")
 	}
 
 	session, err := c.getSession(ctx)
@@ -213,7 +405,12 @@ func (c *jmapClient) editDraft(ctx context.Context, draftID string, changes draf
 	if err != nil {
 		return draftEditResult{}, fmt.Errorf("edit draft: %w", err)
 	}
-	result := draftEditResult{ID: replacementID, ReplacedID: draftID, Updated: updated}
+	result := draftEditResult{
+		ID:          replacementID,
+		ReplacedID:  draftID,
+		Updated:     updated,
+		Attachments: finalAttachments,
+	}
 	newState, err := newSetState(responses["edit-draft"].Args)
 	if err != nil {
 		result.Warning = fmt.Sprintf("replacement draft %s was created, but original draft %s was retained: %v", replacementID, draftID, err)
@@ -223,6 +420,41 @@ func (c *jmapClient) editDraft(ctx context.Context, draftID string, changes draf
 		result.Warning = fmt.Sprintf("replacement draft %s was created, but original draft %s was retained: %v", replacementID, draftID, err)
 	}
 	return result, nil
+}
+
+// collapseSingleMultipart replaces a multipart/mixed root that has only one
+// child with that child.
+func collapseSingleMultipart(structure map[string]any) map[string]any {
+	if structure == nil {
+		return nil
+	}
+	subParts, _ := structure["subParts"].([]any)
+	partType, _ := structure["type"].(string)
+	if strings.EqualFold(partType, "multipart/mixed") && len(subParts) == 1 {
+		if child, ok := subParts[0].(map[string]any); ok {
+			return child
+		}
+	}
+	return structure
+}
+
+// withAttachmentParts appends attachment parts to a body structure, wrapping
+// it in multipart/mixed when it is not one already.
+func withAttachmentParts(structure map[string]any, attachments []draftAttachment) map[string]any {
+	if len(attachments) == 0 {
+		return structure
+	}
+	partType, _ := structure["type"].(string)
+	subParts, isMultipart := structure["subParts"].([]any)
+	if !strings.EqualFold(partType, "multipart/mixed") || !isMultipart {
+		structure = map[string]any{"type": "multipart/mixed", "subParts": []any{structure}}
+		subParts = structure["subParts"].([]any)
+	}
+	for _, part := range attachments {
+		subParts = append(subParts, part.bodyPart())
+	}
+	structure["subParts"] = subParts
+	return structure
 }
 
 func (c *jmapClient) deleteDraft(ctx context.Context, draftID string) error {
@@ -275,11 +507,11 @@ func (c *jmapClient) draftTarget(ctx context.Context, draftID string, includeCon
 	if err != nil {
 		return draftTarget{}, err
 	}
-	properties := []string{"id", "mailboxIds", "keywords", "hasAttachment"}
+	properties := []string{"id", "mailboxIds", "keywords"}
 	if includeContent {
 		properties = append(properties,
 			"from", "to", "cc", "bcc", "replyTo", "subject", "sentAt", "receivedAt",
-			"inReplyTo", "references", "bodyStructure", "bodyValues",
+			"inReplyTo", "references", "bodyStructure", "bodyValues", "attachments",
 		)
 	}
 	arguments := map[string]any{
@@ -288,8 +520,9 @@ func (c *jmapClient) draftTarget(ctx context.Context, draftID string, includeCon
 		"properties": properties,
 	}
 	if includeContent {
+		// Omitting maxBodyValueBytes returns complete body values. Fastmail
+		// rejects an explicit 0 with invalidArguments.
 		arguments["fetchAllBodyValues"] = true
-		arguments["maxBodyValueBytes"] = 0
 	}
 	responses, err := c.call(ctx, methodCall{
 		Name: "Email/get",
@@ -319,13 +552,19 @@ func (c *jmapClient) draftTarget(ctx context.Context, draftID string, includeCon
 	if got.State == "" {
 		return draftTarget{}, fmt.Errorf("Fastmail did not return the draft state")
 	}
-	target := draftTarget{State: got.State, HasAttachment: draft.HasAttachment}
+	target := draftTarget{State: got.State, Attachments: draft.Attachments}
 	if includeContent {
 		if err := json.Unmarshal(got.List[0], &target.Email); err != nil {
 			return draftTarget{}, fmt.Errorf("decode draft content: %w", err)
 		}
 		delete(target.Email, "id")
-		delete(target.Email, "hasAttachment")
+		// attachments is derived from bodyStructure and cannot be set with it.
+		delete(target.Email, "attachments")
+		for key, value := range target.Email {
+			if value == nil {
+				delete(target.Email, key)
+			}
+		}
 	}
 	return target, nil
 }
@@ -336,7 +575,7 @@ func (c *jmapClient) sendSelf(ctx context.Context, subject string, body messageB
 		return sendResult{}, err
 	}
 	self := []address{{Name: delivery.Identity.Name, Email: delivery.Identity.Email}}
-	emailID, err := c.createDraftEmail(ctx, delivery, self, subject, body, nil, nil)
+	emailID, err := c.createDraftEmail(ctx, delivery, draftEmail{To: self, Subject: subject, Body: body})
 	if err != nil {
 		return sendResult{}, err
 	}
@@ -456,10 +695,11 @@ func (c *jmapClient) selfDelivery(ctx context.Context, requireSentMailbox bool) 
 		return selfDelivery{}, fmt.Errorf("decode Identity/get: %w", err)
 	}
 	var selected identity
+	ownAddresses := []string{session.Username}
 	for _, candidate := range identities.List {
-		if strings.EqualFold(candidate.Email, session.Username) {
+		ownAddresses = append(ownAddresses, candidate.Email)
+		if selected.ID == "" && strings.EqualFold(candidate.Email, session.Username) {
 			selected = candidate
-			break
 		}
 	}
 	if selected.ID == "" {
@@ -470,7 +710,7 @@ func (c *jmapClient) selfDelivery(ctx context.Context, requireSentMailbox bool) 
 	if err != nil {
 		return selfDelivery{}, err
 	}
-	delivery := selfDelivery{Identity: selected}
+	delivery := selfDelivery{Identity: selected, OwnAddresses: ownAddresses}
 	for _, candidate := range mailboxes {
 		switch candidate.Role {
 		case "drafts":
@@ -488,15 +728,7 @@ func (c *jmapClient) selfDelivery(ctx context.Context, requireSentMailbox bool) 
 	return delivery, nil
 }
 
-func (c *jmapClient) createDraftEmail(
-	ctx context.Context,
-	delivery selfDelivery,
-	recipients []address,
-	subject string,
-	body messageBody,
-	inReplyTo []string,
-	references []string,
-) (string, error) {
+func (c *jmapClient) createDraftEmail(ctx context.Context, delivery selfDelivery, draft draftEmail) (string, error) {
 	session, err := c.getSession(ctx)
 	if err != nil {
 		return "", err
@@ -506,15 +738,18 @@ func (c *jmapClient) createDraftEmail(
 		"mailboxIds": map[string]bool{delivery.DraftsID: true},
 		"keywords":   map[string]bool{"$draft": true, "$seen": true},
 		"from":       []address{from},
-		"to":         recipients,
-		"subject":    subject,
+		"to":         draft.To,
+		"subject":    draft.Subject,
 	}
-	setMessageBody(email, body)
-	if len(inReplyTo) > 0 {
-		email["inReplyTo"] = inReplyTo
+	if len(draft.CC) > 0 {
+		email["cc"] = draft.CC
 	}
-	if len(references) > 0 {
-		email["references"] = references
+	setMessageBody(email, draft.Body, draft.Attachments)
+	if len(draft.InReplyTo) > 0 {
+		email["inReplyTo"] = draft.InReplyTo
+	}
+	if len(draft.References) > 0 {
+		email["references"] = draft.References
 	}
 	responses, err := c.call(
 		ctx,
@@ -539,9 +774,11 @@ func (c *jmapClient) createDraftEmail(
 	return emailID, nil
 }
 
-func setMessageBody(email map[string]any, body messageBody) {
+// setMessageBody replaces the email body with body and the given attachments.
+func setMessageBody(email map[string]any, body messageBody, attachments []draftAttachment) {
+	var structure map[string]any
 	if body.HTML == "" {
-		email["bodyStructure"] = map[string]any{
+		structure = map[string]any{
 			"partId": "text",
 			"type":   "text/plain",
 		}
@@ -549,11 +786,11 @@ func setMessageBody(email map[string]any, body messageBody) {
 			"text": map[string]string{"value": body.Plain},
 		}
 	} else {
-		email["bodyStructure"] = map[string]any{
+		structure = map[string]any{
 			"type": "multipart/alternative",
-			"subParts": []map[string]any{
-				{"partId": "text", "type": "text/plain"},
-				{"partId": "html", "type": "text/html"},
+			"subParts": []any{
+				map[string]any{"partId": "text", "type": "text/plain"},
+				map[string]any{"partId": "html", "type": "text/html"},
 			},
 		}
 		email["bodyValues"] = map[string]any{
@@ -561,17 +798,39 @@ func setMessageBody(email map[string]any, body messageBody) {
 			"html": map[string]string{"value": body.HTML},
 		}
 	}
+	email["bodyStructure"] = withAttachmentParts(structure, attachments)
+}
+
+func bodyValuesOf(email map[string]any) map[string]any {
+	values, _ := email["bodyValues"].(map[string]any)
+	return values
 }
 
 func sanitizeDraftBody(email map[string]any) {
-	bodyValues, _ := email["bodyValues"].(map[string]any)
 	structure, _ := email["bodyStructure"].(map[string]any)
-	sanitizeDraftBodyPart(structure, bodyValues)
+	sanitizeDraftBodyPart(structure, bodyValuesOf(email))
+	sanitizeBodyValues(email)
+}
+
+// sanitizeBodyValues drops read-only flags from fetched body values so they
+// can be used when creating a replacement email.
+func sanitizeBodyValues(email map[string]any) {
+	for _, raw := range bodyValuesOf(email) {
+		if value, ok := raw.(map[string]any); ok {
+			delete(value, "isEncodingProblem")
+			delete(value, "isTruncated")
+		}
+	}
 }
 
 func sanitizeDraftBodyPart(part map[string]any, bodyValues map[string]any) {
 	if part == nil {
 		return
+	}
+	for key, value := range part {
+		if value == nil {
+			delete(part, key)
+		}
 	}
 	partID, _ := part["partId"].(string)
 	_, hasBodyValue := bodyValues[partID]

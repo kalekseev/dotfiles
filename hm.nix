@@ -18,21 +18,21 @@
     pkgs.rustup
     pkgs.sd
     pkgs.timewarrior
-    inputs.llm-agents-codex.packages.${pkgs.stdenv.hostPlatform.system}.codex
-    inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.herdr
-    ((inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code.override {
-      # sets DISABLE_TELEMETRY=1 and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-      disableTelemetry = true;
-    }).overrideAttrs
-      (old: {
-        # no "Co-Authored-By: Claude" in commits; injected into the existing
-        # wrapProgram call to avoid double-wrapping
-        postFixup =
-          builtins.replaceStrings
-            [ "--argv0 claude" ]
-            [ "--argv0 claude --add-flags \"--settings '{\\\"includeCoAuthoredBy\\\":false}'\"" ]
-            old.postFixup;
-      })
+    inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.codex
+    (
+      (inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code.override {
+        # sets DISABLE_TELEMETRY=1 and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+        disableTelemetry = true;
+      }).overrideAttrs
+        (old: {
+          # no Claude attribution in commits or PRs; injected into the existing
+          # wrapProgram call to avoid double-wrapping
+          postFixup =
+            builtins.replaceStrings
+              [ "--argv0 claude" ]
+              [ "--argv0 claude --add-flags \"--settings '{\\\"attribution\\\":false}'\"" ]
+              old.postFixup;
+        })
     )
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.pi
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.ccusage
@@ -40,6 +40,8 @@
     # inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.gemini-cli
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.codex-auth
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.hunk
+    inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.antigravity-cli
+    inputs.workspaces.packages.${pkgs.stdenv.hostPlatform.system}.default
     pkgs.nodejs
     pkgs.pnpm
     # pkgs.testdisk
@@ -49,6 +51,8 @@
     (pkgs.callPackage ./packages/fastmail-cli { })
   ];
   home.stateVersion = "24.05";
+
+  home.sessionPath = [ "$HOME/.local/bin" ];
 
   home.sessionVariables = {
     PIP_REQUIRE_VIRTUALENV = "true";
@@ -82,7 +86,21 @@
 
   home.file = {
     ".psqlrc".source = ./configs/psqlrc;
-  };
+  }
+  # LLM agent skills, pinned via flake inputs; update with `nix flake update skills-<name>`.
+  # Linked per skill so ~/.claude/skills and ~/.agents/skills stay writable.
+  //
+    lib.concatMapAttrs
+      (name: src: {
+        ".claude/skills/${name}".source = src;
+        ".agents/skills/${name}".source = src;
+      })
+      {
+        grill-me = "${inputs.skills-mattpocock}/skills/productivity/grill-me";
+        grilling = "${inputs.skills-mattpocock}/skills/productivity/grilling";
+        show-me = "${inputs.skills-humanlayer}/plugins/show-me/skills/show-me";
+        simple-english = "${inputs.skills-simple-english}/skills/simple-english";
+      };
 
   # Maintain Spotlight Search Privacy exclusions on activation.
   home.activation.spotlightExclusions = lib.mkIf pkgs.stdenv.isDarwin (
