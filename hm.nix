@@ -7,7 +7,6 @@
 
   home.packages = [
     ((import ./packages/neovim/neovim.nix) { inherit pkgs inputs; })
-    (pkgs.callPackage ./packages/sentry-cli { })
     pkgs.aws-vault
     pkgs.llama-cpp
     pkgs.uv
@@ -36,10 +35,8 @@
     )
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.pi
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.ccusage
-    # inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.opencode
-    # inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.gemini-cli
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.codex-auth
-    inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.hunk
+    # inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.hunk
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.antigravity-cli
     inputs.workspaces.packages.${pkgs.stdenv.hostPlatform.system}.default
     pkgs.nodejs
@@ -88,18 +85,18 @@
     ".psqlrc".source = ./configs/psqlrc;
   }
   # LLM agent skills, pinned via flake inputs; update with `nix flake update skills-<name>`.
-  # Linked per skill so ~/.claude/skills and ~/.agents/skills stay writable.
+  # Linked per skill so the skills dirs stay writable. Claude reads ~/.claude/skills,
+  # Codex ~/.agents/skills, Antigravity ~/.gemini/config/skills.
   //
     lib.concatMapAttrs
       (name: src: {
         ".claude/skills/${name}".source = src;
         ".agents/skills/${name}".source = src;
+        ".gemini/config/skills/${name}".source = src;
       })
       {
-        grill-me = "${inputs.skills-mattpocock}/skills/productivity/grill-me";
         grilling = "${inputs.skills-mattpocock}/skills/productivity/grilling";
         show-me = "${inputs.skills-humanlayer}/plugins/show-me/skills/show-me";
-        simple-english = "${inputs.skills-simple-english}/skills/simple-english";
       };
 
   # Maintain Spotlight Search Privacy exclusions on activation.
@@ -198,6 +195,14 @@
     config.theme = "TwoDark";
   };
   programs.gh.enable = true;
+  # gh prints a 9-line "gh event listen" hint after every call when it sees an
+  # agent (AI_AGENT or CLAUDECODE); hide both from gh.
+  programs.gh.package = pkgs.symlinkJoin {
+    name = "gh-quiet";
+    paths = [ pkgs.gh ];
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postBuild = "wrapProgram $out/bin/gh --unset AI_AGENT --unset CLAUDECODE";
+  };
   programs.htop.enable = true;
   programs.jq.enable = true;
   programs.starship = {

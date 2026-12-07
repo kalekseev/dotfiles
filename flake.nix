@@ -34,8 +34,6 @@
     skills-mattpocock.flake = false;
     skills-humanlayer.url = "github:humanlayer/skills";
     skills-humanlayer.flake = false;
-    skills-simple-english.url = "github:AminBlg/SimpleEnglish";
-    skills-simple-english.flake = false;
     webster-dictionary.url = "https://github.com/websterParser/WebsterParser/releases/download/v2.0.3/websters-1913.dictionary.zip";
     webster-dictionary.flake = false;
   };
