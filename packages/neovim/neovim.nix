@@ -74,7 +74,6 @@ let
         sql
         ssh_config
         strace
-        tmux
         toml
         tsv
         tsx
@@ -111,7 +110,6 @@ pkgs.wrapNeovimUnstable pkgs.neovim-unwrapped {
     flash-nvim
     conform-nvim
     gitsigns-nvim
-    Ionide-vim
     lualine-nvim
     mini-nvim
     nvim-dap
@@ -134,7 +132,6 @@ pkgs.wrapNeovimUnstable pkgs.neovim-unwrapped {
           pg-sql-formatter
           pkgs.shellcheck
           pkgs.lua-language-server
-          pkgs.fsautocomplete
           pkgs.rust-analyzer
           pkgs.tinymist
 

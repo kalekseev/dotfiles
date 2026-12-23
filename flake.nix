@@ -7,15 +7,15 @@
   };
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs?ref=nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs?ref=nixos-26.11";
     nix-darwin = {
       # problems:
       # https://github.com/NixOS/nix/issues/2982
-      url = "github:LnL7/nix-darwin?ref=nix-darwin-26.05";
+      url = "github:LnL7/nix-darwin?ref=nix-darwin-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     home-manager = {
-      url = "github:nix-community/home-manager?ref=release-26.05";
+      url = "github:nix-community/home-manager?ref=release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     flake-utils.url = "github:numtide/flake-utils";

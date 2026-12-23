@@ -8,10 +8,11 @@
   home.packages = [
     ((import ./packages/neovim/neovim.nix) { inherit pkgs inputs; })
     pkgs.aws-vault
-    pkgs.llama-cpp
+    # pkgs.llama-cpp
     pkgs.uv
     pkgs.qemu
-    pkgs.dotnet-sdk_10
+    # Binary SDK; source-built dotnet-sdk_10 (dotnet-vmr) isn't cached on darwin.
+    pkgs.dotnetCorePackages.sdk_10_0-bin
     pkgs.fd
     pkgs.ffmpeg
     pkgs.rustup
@@ -44,7 +45,7 @@
     # pkgs.testdisk
     # pkgs.yubikey-manager
   ]
-  ++ lib.optionals pkgs.stdenv.isDarwin [
+  ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
     (pkgs.callPackage ./packages/fastmail-cli { })
   ];
   home.stateVersion = "24.05";
@@ -57,13 +58,13 @@
     DOCKER_BUILDKIT = "true";
     EDITOR = "nvim";
     DIRENV_LOG_FORMAT = "`tput setaf 11`%s`tput sgr0`";
-    DOTNET_ROOT = "${pkgs.dotnet-sdk_10}";
+    DOTNET_ROOT = "${pkgs.dotnetCorePackages.sdk_10_0-bin}";
     DO_NOT_TRACK = "1";
   }
-  // lib.optionalAttrs (pkgs.stdenv.isLinux) {
+  // lib.optionalAttrs (pkgs.stdenv.hostPlatform.isLinux) {
     AWS_VAULT_BACKEND = "pass";
   }
-  // lib.optionalAttrs (pkgs.stdenv.isDarwin) {
+  // lib.optionalAttrs (pkgs.stdenv.hostPlatform.isDarwin) {
     SSH_AUTH_SOCK = "/Users/konstantin/.bitwarden-ssh-agent.sock";
   };
 
@@ -100,7 +101,7 @@
       };
 
   # Maintain Spotlight Search Privacy exclusions on activation.
-  home.activation.spotlightExclusions = lib.mkIf pkgs.stdenv.isDarwin (
+  home.activation.spotlightExclusions = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin (
     let
       spotlightExclusions = pkgs.callPackage ./packages/spotlight-exclusions { };
     in
@@ -119,14 +120,14 @@
 
   # Periodically garbage collect old per-user (home-manager) generations.
   # The system-level nix.gc runs as root and does not trim these.
-  systemd.user.services.nix-user-gc = lib.mkIf pkgs.stdenv.isLinux {
+  systemd.user.services.nix-user-gc = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     Unit.Description = "Garbage collect old home-manager generations";
     Service = {
       Type = "oneshot";
       ExecStart = "${pkgs.nix}/bin/nix-collect-garbage --delete-older-than 14d";
     };
   };
-  systemd.user.timers.nix-user-gc = lib.mkIf pkgs.stdenv.isLinux {
+  systemd.user.timers.nix-user-gc = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     Unit.Description = "Weekly home-manager garbage collection";
     Timer = {
       OnCalendar = "weekly";
@@ -135,7 +136,7 @@
     Install.WantedBy = [ "timers.target" ];
   };
 
-  launchd.agents.nix-user-gc = lib.mkIf pkgs.stdenv.isDarwin {
+  launchd.agents.nix-user-gc = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
     enable = true;
     config = {
       ProgramArguments = [
@@ -202,6 +203,7 @@
     paths = [ pkgs.gh ];
     nativeBuildInputs = [ pkgs.makeWrapper ];
     postBuild = "wrapProgram $out/bin/gh --unset AI_AGENT --unset CLAUDECODE";
+    meta.mainProgram = "gh";
   };
   programs.htop.enable = true;
   programs.jq.enable = true;
@@ -314,7 +316,7 @@
     lfs.enable = true;
     lfs.skipSmudge = true;
   };
-  programs.ssh = lib.mkIf pkgs.stdenv.isDarwin {
+  programs.ssh = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
     enable = true;
     enableDefaultConfig = false;
     includes = [ "~/.orbstack/ssh/config" ];
@@ -341,14 +343,14 @@
   };
   programs.ghostty = {
     enable = true;
-    package = if pkgs.stdenv.isLinux then pkgs.ghostty else null;
+    package = if pkgs.stdenv.hostPlatform.isLinux then pkgs.ghostty else null;
     enableZshIntegration = true;
     settings = {
       theme = "Sublette";
       font-family = "Hack Nerd Font Mono";
       macos-non-native-fullscreen = true;
       macos-titlebar-style = "tabs";
-      font-size = if pkgs.stdenv.isLinux then 14 else 16;
+      font-size = if pkgs.stdenv.hostPlatform.isLinux then 14 else 16;
       font-thicken = true;
       auto-update-channel = "stable";
       window-save-state = "always";

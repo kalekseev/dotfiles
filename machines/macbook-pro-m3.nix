@@ -51,6 +51,10 @@
 
   # Create /etc/zshrc that loads the nix-darwin environment.
   programs.zsh.enable = true; # default shell on catalina
+  # home-manager runs compinit and starship sets the prompt; skip the
+  # duplicate compinit/promptinit in /etc/zshrc.
+  programs.zsh.enableCompletion = false;
+  programs.zsh.promptInit = "";
   # programs.fish.enable = true;
 
   environment.interactiveShellInit = ''
@@ -101,6 +105,8 @@
   # nixpkgs.overlays = [ ];
   # macos
   security.pam.services.sudo_local.touchIdAuth = true;
+  # Make Touch ID work for sudo inside Rex/tmux panes.
+  security.pam.services.sudo_local.reattach = true;
 
   fonts.packages = [ pkgs.nerd-fonts.hack ];
 
@@ -118,6 +124,7 @@
     };
     taps = [
       "nkzw-tech/tap"
+      "silverstein/tap"
     ];
     casks = [
       # "amneziavpn"
@@ -133,6 +140,7 @@
       "iina"
       # "imazing"
       "microsoft-teams"
+      "silverstein/tap/minutes"
       # "nkzw-tech/tap/codiff"
       "nordvpn"
       "obsidian"

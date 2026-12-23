@@ -426,17 +426,6 @@ vim.api.nvim_create_autocmd("FileType", {
 
 vim.api.nvim_create_autocmd("FileType", {
   group = ftplugin_group,
-  pattern = "fsharp",
-  callback = function()
-    vim.opt_local.commentstring = "// %s"
-    vim.opt_local.expandtab = true
-    vim.opt_local.tabstop = 4
-    vim.opt_local.shiftwidth = 4
-  end,
-})
-
-vim.api.nvim_create_autocmd("FileType", {
-  group = ftplugin_group,
   pattern = { "jsonc", "lua", "nix" },
   callback = function()
     vim.opt_local.expandtab = true
@@ -699,7 +688,6 @@ vim.lsp.enable({
   'lemminx',
   'ts_ls',
   'lua_ls',
-  'ionide',
 })
 vim.lsp.config('html', {
   filetypes = { 'html', 'templ', 'htmldjango' },
@@ -827,9 +815,6 @@ vim.api.nvim_create_autocmd("LspAttach", {
 
 local capabilities = require('blink.cmp').get_lsp_capabilities()
 vim.lsp.config('*', { capabilities = capabilities })
-
-vim.g['fsharp#lsp_auto_setup'] = 0
-vim.g['fsharp#exclude_project_directories'] = { 'paket-files' }
 
 -- require 'git-conflict'.setup {
 --   default_mappings = true,
