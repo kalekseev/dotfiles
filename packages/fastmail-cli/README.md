@@ -172,8 +172,8 @@ deletion fails, the output contains a warning and both drafts remain.
 
 CAUTION: `draft delete` permanently deletes one draft. You cannot reverse this
 operation through the CLI. The target must be in Drafts and have the `$draft`
-keyword. Edit and delete use the JMAP state value. The operation stops if the
-email changes concurrently. Neither command sends mail.
+keyword. Edit and delete stop if the draft is sent, moved or deleted in the
+meantime. Neither command sends mail.
 
 Both `draft` and `send` require exactly one body option:
 
@@ -228,7 +228,8 @@ instructions.
 
 Attachments are written with mode `0600` below `~/Downloads/Fastmail`. Set
 `FASTMAIL_DOWNLOAD_DIR` in the process environment to choose a different
-fixed directory. The caller cannot supply a destination path. Downloads are
+fixed directory. The caller cannot supply a destination path. Downloading the
+same file again returns the first copy. Downloads are
 limited to 25 MiB by default; override the positive byte limit with
 `FASTMAIL_MAX_ATTACHMENT_BYTES`.
 

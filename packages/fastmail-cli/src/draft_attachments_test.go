@@ -28,6 +28,10 @@ type fakeMailServer struct {
 	getArgs    []map[string]any
 	destroyed  []string
 	setCalls   int
+	// mismatches is how many Email/set calls fail because new mail arrived.
+	mismatches int
+	// onMismatch runs when one of them fails.
+	onMismatch func()
 }
 
 type fakeUpload struct {
@@ -147,6 +151,14 @@ func (fake *fakeMailServer) handle(w http.ResponseWriter, r *http.Request) {
 		respond("Email/get", map[string]any{"state": "state-1", "list": list})
 	case "Email/set":
 		fake.setCalls++
+		if fake.mismatches > 0 {
+			fake.mismatches--
+			if fake.onMismatch != nil {
+				fake.onMismatch()
+			}
+			respond("error", map[string]any{"type": "stateMismatch"})
+			return
+		}
 		result := map[string]any{"newState": "state-2"}
 		if create, ok := args["create"].(map[string]any); ok {
 			created := map[string]any{}
@@ -522,6 +534,32 @@ func TestDraftEditAddsAndRemovesAttachments(t *testing.T) {
 	}
 	if fake.setCalls != setCalls {
 		t.Fatal("failed removal still changed mail")
+	}
+}
+
+func TestDraftEditRetriesWhenNewMailArrives(t *testing.T) {
+	fake, client := newFakeMailServer(t)
+	fake.emails["attached-draft"] = attachedDraft()
+	fake.mismatches = 2
+
+	result, err := client.editDraft(context.Background(), "attached-draft", draftChanges{Subject: ptr("New")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.created) != 1 || strings.Join(fake.destroyed, ",") != "attached-draft" || result.Warning != "" {
+		t.Fatalf("unexpected edit: created %d, destroyed %v, warning %q", len(fake.created), fake.destroyed, result.Warning)
+	}
+}
+
+func TestDraftEditStopsWhenTheDraftIsGone(t *testing.T) {
+	fake, client := newFakeMailServer(t)
+	fake.emails["attached-draft"] = attachedDraft()
+	fake.mismatches = 1
+	fake.onMismatch = func() { delete(fake.emails, "attached-draft") }
+
+	_, err := client.editDraft(context.Background(), "attached-draft", draftChanges{Subject: ptr("New")})
+	if err == nil || !strings.Contains(err.Error(), "not found") || len(fake.created) != 0 {
+		t.Fatalf("edited a draft that was gone: %v, created %d", err, len(fake.created))
 	}
 }
 

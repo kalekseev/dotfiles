@@ -197,12 +197,15 @@
   };
   programs.gh.enable = true;
   # gh prints a 9-line "gh event listen" hint after every call when it sees an
-  # agent (AI_AGENT or CLAUDECODE); hide both from gh.
+  # agent (AI_AGENT, CLAUDECODE or one of Codex's variables); hide them from gh.
   programs.gh.package = pkgs.symlinkJoin {
     name = "gh-quiet";
     paths = [ pkgs.gh ];
     nativeBuildInputs = [ pkgs.makeWrapper ];
-    postBuild = "wrapProgram $out/bin/gh --unset AI_AGENT --unset CLAUDECODE";
+    postBuild = ''
+      wrapProgram $out/bin/gh --unset AI_AGENT --unset CLAUDECODE \
+        --unset CODEX_THREAD_ID --unset CODEX_SANDBOX --unset CODEX_CI
+    '';
     meta.mainProgram = "gh";
   };
   programs.htop.enable = true;

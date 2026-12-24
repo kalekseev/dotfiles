@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"strings"
@@ -385,18 +386,8 @@ func (c *jmapClient) editDraft(ctx context.Context, draftID string, changes draf
 		updated = append(updated, "attachments")
 	}
 
-	session, err := c.getSession(ctx)
-	if err != nil {
-		return draftEditResult{}, err
-	}
-	responses, err := c.call(ctx, methodCall{
-		Name: "Email/set",
-		ID:   "edit-draft",
-		Args: map[string]any{
-			"accountId": session.PrimaryAccounts[mailCapability],
-			"ifInState": target.State,
-			"create":    map[string]any{replacementCreationID: replacement},
-		},
+	responses, err := c.setDraft(ctx, draftID, target.State, "edit-draft", map[string]any{
+		"create": map[string]any{replacementCreationID: replacement},
 	})
 	if err != nil {
 		return draftEditResult{}, fmt.Errorf("edit draft: %w", err)
@@ -466,18 +457,8 @@ func (c *jmapClient) deleteDraft(ctx context.Context, draftID string) error {
 }
 
 func (c *jmapClient) destroyDraftAtState(ctx context.Context, draftID, state string) error {
-	session, err := c.getSession(ctx)
-	if err != nil {
-		return err
-	}
-	responses, err := c.call(ctx, methodCall{
-		Name: "Email/set",
-		ID:   "delete-draft",
-		Args: map[string]any{
-			"accountId": session.PrimaryAccounts[mailCapability],
-			"ifInState": state,
-			"destroy":   []string{draftID},
-		},
+	responses, err := c.setDraft(ctx, draftID, state, "delete-draft", map[string]any{
+		"destroy": []string{draftID},
 	})
 	if err != nil {
 		return fmt.Errorf("delete draft: %w", err)
@@ -486,6 +467,30 @@ func (c *jmapClient) destroyDraftAtState(ctx context.Context, draftID, state str
 		return fmt.Errorf("delete draft: %w", err)
 	}
 	return nil
+}
+
+// setDraft calls Email/set on the condition that the draft hasn't changed since
+// state. The state covers the whole account, so new mail changes it too. After a
+// mismatch it reads the draft again and retries if the draft is still there: the
+// content of an email never changes in JMAP, an edit replaces the email.
+func (c *jmapClient) setDraft(ctx context.Context, draftID, state, callID string, args map[string]any) (map[string]methodResponse, error) {
+	session, err := c.getSession(ctx)
+	if err != nil {
+		return nil, err
+	}
+	args["accountId"] = session.PrimaryAccounts[mailCapability]
+	for attempt := 1; ; attempt++ {
+		args["ifInState"] = state
+		responses, err := c.call(ctx, methodCall{Name: "Email/set", ID: callID, Args: args})
+		if !errors.Is(err, errStateMismatch) || attempt == 5 {
+			return responses, err
+		}
+		target, err := c.draftTarget(ctx, draftID, false)
+		if err != nil {
+			return nil, err
+		}
+		state = target.State
+	}
 }
 
 func (c *jmapClient) draftTarget(ctx context.Context, draftID string, includeContent bool) (draftTarget, error) {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -320,6 +321,10 @@ func hostMatches(host, suffix string) bool {
 	return host == suffix || strings.HasSuffix(host, "."+suffix)
 }
 
+// errStateMismatch means that some email in the account changed since the state
+// a call was conditional on.
+var errStateMismatch = errors.New("stateMismatch")
+
 func (c *jmapClient) call(ctx context.Context, calls ...methodCall) (map[string]methodResponse, error) {
 	return c.callUsing(ctx, []string{coreCapability, mailCapability}, calls...)
 }
@@ -387,6 +392,9 @@ func (c *jmapClient) callUsing(ctx context.Context, capabilities []string, calls
 			}
 			if callErr.Description == "" {
 				callErr.Description = callErr.Type
+			}
+			if callErr.Type == "stateMismatch" {
+				return nil, fmt.Errorf("Fastmail rejected %s: %w", response.ID, errStateMismatch)
 			}
 			return nil, fmt.Errorf("Fastmail rejected %s: %s", response.ID, callErr.Description)
 		}
@@ -875,6 +883,11 @@ func (c *jmapClient) downloadAttachment(ctx context.Context, emailID, attachment
 	if err := file.Close(); err != nil {
 		return "", 0, "", fmt.Errorf("finish attachment: %w", err)
 	}
+	// A repeated download returns the first file, not a copy named "report (1).pdf".
+	first := filepath.Join(c.downloadDir, sanitizeFilename(selected.Name))
+	if path != first && sameContent(path, first) {
+		return first, written, selected.Type, nil
+	}
 	keep = true
 	return path, written, selected.Type, nil
 }
@@ -913,6 +926,15 @@ func sanitizeFilename(name string) string {
 		return truncateUTF8(strings.TrimSuffix(name, ext), baseLimit) + ext
 	}
 	return name
+}
+
+func sameContent(path, other string) bool {
+	left, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	right, err := os.ReadFile(other)
+	return err == nil && bytes.Equal(left, right)
 }
 
 func createUniqueFile(dir, name string) (*os.File, string, error) {

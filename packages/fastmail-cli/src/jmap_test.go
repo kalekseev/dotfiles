@@ -412,6 +412,22 @@ func TestSearchReadAndDownload(t *testing.T) {
 	if string(contents) != "attachment data" || size != int64(len(contents)) || contentType != "application/pdf" {
 		t.Fatalf("unexpected attachment result: %q %d %q", contents, size, contentType)
 	}
+
+	again, _, _, err := client.downloadAttachment(context.Background(), "email-1", "blob-1")
+	if err != nil || again != path {
+		t.Fatalf("a repeated download returned %q, %v", again, err)
+	}
+	// Another file of that name is kept.
+	if err := os.WriteFile(path, []byte("something else"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	renamed, _, _, err := client.downloadAttachment(context.Background(), "email-1", "blob-1")
+	if err != nil || filepath.Base(renamed) != "report (1).pdf" {
+		t.Fatalf("unexpected name beside another file: %q, %v", renamed, err)
+	}
+	if files, _ := os.ReadDir(downloadDir); len(files) != 2 {
+		t.Fatalf("unexpected files: %v", files)
+	}
 }
 
 func TestDownloadRejectsAttachmentFromAnotherEmail(t *testing.T) {
