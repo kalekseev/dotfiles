@@ -229,7 +229,7 @@ instructions.
 Attachments are written with mode `0600` below `~/Downloads/Fastmail`. Set
 `FASTMAIL_DOWNLOAD_DIR` in the process environment to choose a different
 fixed directory. The caller cannot supply a destination path. Downloading the
-same file again returns the first copy. Downloads are
+same file again returns the first copy, unless another file has its name. Downloads are
 limited to 25 MiB by default; override the positive byte limit with
 `FASTMAIL_MAX_ATTACHMENT_BYTES`.
 
