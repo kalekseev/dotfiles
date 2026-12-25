@@ -350,11 +350,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795579510,
-        "narHash": "sha256-3Pr2OLCRRhloZOvcimYZH+ZOsr7x50Yr5RenTe5T9H4=",
+        "lastModified": 1798140486,
+        "narHash": "sha256-hcIsmtFk7IEw8RPQLVrfyJkl9I+5d1SZ0gRsQkmUMrg=",
         "owner": "kotify",
         "repo": "workspaces",
-        "rev": "22d6c902fcad2bd23f52b054f4d4f4666d4cb1c0",
+        "rev": "ccad69151ba776e0901296f86812fd9ee856a8b1",
         "type": "github"
       },
       "original": {
