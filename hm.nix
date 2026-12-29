@@ -83,7 +83,9 @@
   };
 
   # Hide the current input source bubble next to the text cursor.
-  targets.darwin.defaults.NSGlobalDomain.TSMLanguageIndicatorEnabled = false;
+  targets.darwin.defaults = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+    NSGlobalDomain.TSMLanguageIndicatorEnabled = false;
+  };
 
   home.shellAliases = {
     g = "git";
