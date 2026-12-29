@@ -68,6 +68,14 @@
 
   # This works through our custom module imported above
   virtualisation.vmware.guest.enable = true;
+  # The guest module mounts its drag-and-drop helper with type "fuse", but NixOS 26.11
+  # ships only mount.fuse3.
+  system.fsPackages = [
+    (pkgs.runCommand "mount-fuse" { } ''
+      mkdir -p $out/bin
+      ln -s ${pkgs.lib.getBin pkgs.fuse3}/bin/mount.fuse3 $out/bin/mount.fuse
+    '')
+  ];
 
   # Share our host filesystem
   fileSystems."/host" = {
