@@ -25,12 +25,15 @@
         disableTelemetry = true;
       }).overrideAttrs
         (old: {
-          # no Claude attribution in commits or PRs; injected into the existing
-          # wrapProgram call to avoid double-wrapping
+          # No Claude attribution in commits or PRs, and bash for its commands: models write
+          # bash, and zsh doesn't split unquoted variables or allow globs without a match.
+          # Injected into the existing wrapProgram call to avoid double-wrapping.
           postFixup =
             builtins.replaceStrings
               [ "--argv0 claude" ]
-              [ "--argv0 claude --add-flags \"--settings '{\\\"attribution\\\":false}'\"" ]
+              [
+                "--argv0 claude --set-default CLAUDE_CODE_SHELL ${pkgs.bashInteractive}/bin/bash --add-flags \"--settings '{\\\"attribution\\\":false}'\""
+              ]
               old.postFixup;
         })
     )
@@ -38,7 +41,18 @@
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.ccusage
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.codex-auth
     # inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.hunk
-    inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.antigravity-cli
+    # agy runs its commands with the first zsh on PATH and ignores $SHELL, so give it a
+    # `zsh` that is bash.
+    (pkgs.symlinkJoin {
+      name = "antigravity-cli-bash";
+      paths = [ inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.antigravity-cli ];
+      nativeBuildInputs = [ pkgs.makeWrapper ];
+      postBuild = ''
+        mkdir -p $out/libexec/agy-shell
+        ln -s ${pkgs.bashInteractive}/bin/bash $out/libexec/agy-shell/zsh
+        wrapProgram $out/bin/agy --prefix PATH : $out/libexec/agy-shell
+      '';
+    })
     inputs.workspaces.packages.${pkgs.stdenv.hostPlatform.system}.default
     pkgs.nodejs
     pkgs.pnpm
